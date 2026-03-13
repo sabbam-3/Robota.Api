@@ -15,4 +15,9 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Robota.ServiceDefaults\Robota.ServiceDefaults.csproj" />
+    <ProjectReference Include="..\Robota.Shared\Robota.Shared.csproj" />
+  </ItemGroup>
+
 </Project>

@@ -1,0 +1,576 @@
+﻿@page "/voice-chat"
+@implements IDisposable
+
+@using Robota.Mobile.Services
+
+@inject IAudioRecorderService AudioRecorder
+@inject IAudioPlayerService AudioPlayer
+@inject IVoiceApiService VoiceApi
+
+<div class="voice-page">
+    @* Ambient ripple rings *@
+    <div class="ambient-rings @GetAmbientClass()">
+        <div class="ring ring-1"></div>
+        <div class="ring ring-2"></div>
+        <div class="ring ring-3"></div>
+    </div>
+
+    @* Status text *@
+    <div class="status-text">
+        @if (isRecording)
+        {
+            <span class="status-label recording-label">Recording</span>
+            <span class="status-time">@recordingTime.ToString(@"mm\:ss")</span>
+        }
+        else if (isPlaying)
+        {
+            <span class="status-label playing-label">Playing response...</span>
+        }
+        else if (isProcessing)
+        {
+            <span class="status-label processing-label">Processing...</span>
+        }
+        else
+        {
+            <span class="status-label">Tap to speak</span>
+        }
+    </div>
+
+    @* Main circular button *@
+    <div class="orb-wrapper">
+        <button class="orb-button @GetOrbClass()" @onclick="HandleOrbTap" disabled="@(isProcessing || isPlaying)">
+            @if (isProcessing)
+            {
+                <div class="orb-spinner"></div>
+            }
+            else if (isRecording)
+            {
+                <div class="stop-icon"></div>
+            }
+            else if (isPlaying)
+            {
+                <svg class="speaker-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M3 9V15H7L12 20V4L7 9H3Z" fill="currentColor"/>
+                    <path d="M16.5 12C16.5 10.23 15.48 8.71 14 7.97V16.02C15.48 15.29 16.5 13.77 16.5 12Z" fill="currentColor"/>
+                    <path d="M14 3.23V5.29C16.89 6.15 19 8.83 19 12C19 15.17 16.89 17.85 14 18.71V20.77C18.01 19.86 21 16.28 21 12C21 7.72 18.01 4.14 14 3.23Z" fill="currentColor"/>
+                </svg>
+            }
+            else
+            {
+                <svg class="mic-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M12 1C10.34 1 9 2.34 9 4V12C9 13.66 10.34 15 12 15C13.66 15 15 13.66 15 12V4C15 2.34 13.66 1 12 1Z" fill="currentColor"/>
+                    <path d="M17 12C17 14.76 14.76 17 12 17C9.24 17 7 14.76 7 12H5C5 15.53 7.61 18.43 11 18.93V22H13V18.93C16.39 18.43 19 15.53 19 12H17Z" fill="currentColor"/>
+                </svg>
+            }
+        </button>
+    </div>
+
+    @* Secondary controls *@
+    @if (hasAudioResponse && !isPlaying)
+    {
+        <button class="secondary-btn" @onclick="PlayResponse">
+            ▶️ Replay Response
+        </button>
+    }
+    @if (isPlaying)
+    {
+        <button class="secondary-btn stop-btn" @onclick="StopPlayback">
+            ⏹️ Stop Playback
+        </button>
+    }
+
+    @* Alert messages *@
+    @if (!string.IsNullOrEmpty(statusMessage))
+    {
+        <div class="toast-message @(isError ? "toast-error" : "toast-success")">
+            <span>@statusMessage</span>
+        </div>
+    }
+
+    @* Audio info *@
+    @if (hasAudioResponse)
+    {
+        <div class="result-card">
+            <div class="result-header">Audio Response</div>
+            <div class="audio-meta">
+                <span>✅ Received</span>
+                <span>@FormatFileSize(responseAudioData?.Length ?? 0)</span>
+            </div>
+        </div>
+    }
+</div>
+
+<style>
+    /* ===== Voice Page Layout ===== */
+    .voice-page {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        padding: 2rem 1.5rem;
+        padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+        position: relative;
+        overflow: hidden;
+        background: var(--bg-primary);
+    }
+
+    /* ===== Ambient Ripple Rings ===== */
+    .ambient-rings {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+    }
+
+    .ring {
+        position: absolute;
+        border-radius: 50%;
+        border: 1.5px solid transparent;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        opacity: 0;
+        transition: all 0.6s ease;
+    }
+
+    .ring-1 { width: 200px; height: 200px; }
+    .ring-2 { width: 280px; height: 280px; }
+    .ring-3 { width: 360px; height: 360px; }
+
+    .ambient-rings.active .ring {
+        border-color: var(--danger);
+        animation: pulse-ring 2s ease-out infinite;
+    }
+    .ambient-rings.active .ring-1 { animation-delay: 0s; opacity: 0.5; }
+    .ambient-rings.active .ring-2 { animation-delay: 0.5s; opacity: 0.3; }
+    .ambient-rings.active .ring-3 { animation-delay: 1s; opacity: 0.15; }
+
+    .ambient-rings.sending .ring {
+        border-color: var(--accent);
+        animation: ripple-in 1.5s ease-in-out infinite;
+    }
+    .ambient-rings.sending .ring-1 { animation-delay: 0s; opacity: 0.5; }
+    .ambient-rings.sending .ring-2 { animation-delay: 0.3s; opacity: 0.3; }
+    .ambient-rings.sending .ring-3 { animation-delay: 0.6s; opacity: 0.15; }
+
+    .ambient-rings.playing .ring {
+        border-color: var(--success);
+        animation: ripple-out 2s ease-out infinite;
+    }
+    .ambient-rings.playing .ring-1 { animation-delay: 0s; opacity: 0.4; }
+    .ambient-rings.playing .ring-2 { animation-delay: 0.4s; opacity: 0.25; }
+    .ambient-rings.playing .ring-3 { animation-delay: 0.8s; opacity: 0.1; }
+
+    /* ===== Status Text ===== */
+    .status-text {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.25rem;
+        margin-bottom: 3rem;
+        animation: fade-in-up 0.4s ease;
+        z-index: 1;
+    }
+
+    .status-label {
+        font-size: 1rem;
+        font-weight: 500;
+        color: var(--text-muted);
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+    }
+
+    .recording-label { color: var(--danger); }
+    .processing-label { color: var(--accent); }
+    .playing-label { color: var(--success); }
+
+    .status-time {
+        font-size: 2.5rem;
+        font-weight: 300;
+        color: var(--text-primary);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.05em;
+    }
+
+    /* ===== The Orb (Main Circular Button) ===== */
+    .orb-wrapper {
+        position: relative;
+        z-index: 1;
+        margin-bottom: 2rem;
+    }
+
+    .orb-button {
+        width: 140px;
+        height: 140px;
+        border-radius: 50%;
+        border: none;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        position: relative;
+        transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+        -webkit-tap-highlight-color: transparent;
+        outline: none;
+        background: linear-gradient(135deg, var(--accent), #8b83ff);
+        color: white;
+        box-shadow: 0 8px 40px var(--accent-glow), 0 2px 12px rgba(0, 0, 0, 0.1);
+    }
+
+    .orb-button.idle {
+        animation: breathe 3s ease-in-out infinite;
+    }
+
+    .orb-button.idle:hover {
+        transform: scale(1.08);
+        box-shadow: 0 12px 50px var(--accent-glow);
+    }
+
+    .orb-button.idle:active {
+        transform: scale(0.95);
+    }
+
+    .orb-button.recording {
+        background: linear-gradient(135deg, var(--danger), #ff7088);
+        animation: recording-glow 1.5s ease-in-out infinite;
+        transform: scale(1.1);
+    }
+
+    .orb-button.processing {
+        background: linear-gradient(135deg, var(--accent), #8b83ff);
+        opacity: 0.7;
+        cursor: not-allowed;
+        animation: breathe 2s ease-in-out infinite;
+    }
+
+    .orb-button.playing {
+        background: linear-gradient(135deg, var(--success), #5aedc2);
+        animation: breathe 2s ease-in-out infinite;
+        cursor: not-allowed;
+    }
+
+    .mic-icon, .speaker-icon {
+        width: 48px;
+        height: 48px;
+        filter: drop-shadow(0 2px 4px rgba(0,0,0,0.15));
+    }
+
+    .stop-icon {
+        width: 32px;
+        height: 32px;
+        background: white;
+        border-radius: 6px;
+    }
+
+    .orb-spinner {
+        width: 40px;
+        height: 40px;
+        border: 3px solid rgba(255,255,255,0.3);
+        border-top-color: white;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+    }
+
+    /* ===== Secondary Button ===== */
+    .secondary-btn {
+        background: var(--accent-light);
+        color: var(--accent);
+        border: 1px solid rgba(108, 99, 255, 0.15);
+        border-radius: var(--radius-md);
+        padding: 0.65rem 1.5rem;
+        font-size: 0.85rem;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all var(--transition);
+        margin-bottom: 1.5rem;
+        z-index: 1;
+        -webkit-tap-highlight-color: transparent;
+        animation: fade-in-up 0.3s ease;
+    }
+
+    .secondary-btn:hover {
+        background: var(--accent);
+        color: white;
+    }
+
+    .secondary-btn.stop-btn {
+        background: rgba(255, 77, 106, 0.1);
+        color: var(--danger);
+        border-color: rgba(255, 77, 106, 0.15);
+    }
+
+    .secondary-btn.stop-btn:hover {
+        background: var(--danger);
+        color: white;
+    }
+
+    /* ===== Toast Messages ===== */
+    .toast-message {
+        padding: 0.75rem 1.5rem;
+        border-radius: var(--radius-md);
+        font-size: 0.85rem;
+        font-weight: 500;
+        animation: fade-in-up 0.3s ease;
+        z-index: 1;
+        max-width: 320px;
+        text-align: center;
+        margin-bottom: 1rem;
+    }
+
+    .toast-success {
+        background: rgba(45, 212, 168, 0.12);
+        color: var(--success);
+        border: 1px solid rgba(45, 212, 168, 0.2);
+    }
+
+    .toast-error {
+        background: rgba(255, 77, 106, 0.12);
+        color: var(--danger);
+        border: 1px solid rgba(255, 77, 106, 0.2);
+    }
+
+    /* ===== Result Card ===== */
+    .result-card {
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 1.25rem 1.5rem;
+        max-width: 360px;
+        width: 100%;
+        animation: fade-in-up 0.4s ease;
+        box-shadow: var(--shadow-sm);
+        z-index: 1;
+    }
+
+    .result-header {
+        font-size: 0.7rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        color: var(--accent);
+        margin-bottom: 0.5rem;
+    }
+
+    .audio-meta {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.85rem;
+        color: var(--text-secondary);
+    }
+</style>
+
+@code {
+    private bool isRecording;
+    private bool isProcessing;
+    private bool isPlaying;
+    private bool isError;
+    private bool hasAudioResponse;
+
+    private string statusMessage = "";
+    private TimeSpan recordingTime = TimeSpan.Zero;
+    private System.Timers.Timer? timer;
+
+    private byte[]? responseAudioData;
+    private string? responseContentType;
+
+    protected override void OnInitialized()
+    {
+        Console.WriteLine("VoiceChatComponent initialized");
+    }
+
+    private string GetOrbClass()
+    {
+        if (isProcessing) return "processing";
+        if (isRecording) return "recording";
+        if (isPlaying) return "playing";
+        return "idle";
+    }
+
+    private string GetAmbientClass()
+    {
+        if (isRecording) return "active";
+        if (isProcessing) return "sending";
+        if (isPlaying) return "playing";
+        return "";
+    }
+
+    private async Task HandleOrbTap()
+    {
+        if (isRecording)
+            await StopAndSend();
+        else if (!isProcessing && !isPlaying)
+            await StartRecording();
+    }
+
+    private string GetStatusClass()
+    {
+        if (isRecording) return "recording";
+        if (isPlaying) return "playing";
+        if (isProcessing) return "processing";
+        return "";
+    }
+
+    private async Task StartRecording()
+    {
+        try
+        {
+            ResetState();
+
+            var started = await AudioRecorder.StartRecordingAsync();
+
+            if (started)
+            {
+                isRecording = true;
+                StartTimer();
+            }
+            else
+            {
+                statusMessage = "Failed to start recording. Check microphone permissions.";
+                isError = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            statusMessage = $"Error starting recording: {ex.Message}";
+            isError = true;
+        }
+    }
+
+    private async Task StopAndSend()
+    {
+        StopTimer();
+        isRecording = false;
+        isProcessing = true;
+        StateHasChanged();
+
+        try
+        {
+            var audioData = await AudioRecorder.StopRecordingAsync();
+
+            if (audioData == null || audioData.Length == 0)
+            {
+                statusMessage = "No audio recorded.";
+                isError = true;
+                return;
+            }
+
+            statusMessage = $"Sending {FormatFileSize(audioData.Length)}...";
+            StateHasChanged();
+
+            var response = await VoiceApi.SendVoiceChatAsync(audioData);
+
+            // ✅ FIX: Store the response data!
+            if (response != null)
+            {
+                responseAudioData = response.Data;
+                responseContentType = response.ContentType;
+                hasAudioResponse = responseAudioData?.Length > 0;
+
+                statusMessage = "Response received!";
+
+                if (hasAudioResponse)
+                {
+                    await PlayResponse();
+                }
+            }
+            else
+            {
+                statusMessage = "No response from server.";
+                isError = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            statusMessage = $"Error: {ex.Message}";
+            isError = true;
+        }
+        finally
+        {
+            isProcessing = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task PlayResponse()
+    {
+        if (responseAudioData == null || responseAudioData.Length == 0)
+        {
+            statusMessage = "No audio to play.";
+            return;
+        }
+
+        try
+        {
+            isPlaying = true;
+            StateHasChanged();
+
+            await AudioPlayer.PlayAudioAsync(responseAudioData);
+
+            await Task.Delay(GetEstimatedDuration(responseAudioData.Length));
+        }
+        catch (Exception ex)
+        {
+            statusMessage = $"Playback error: {ex.Message}";
+            isError = true;
+        }
+        finally
+        {
+            isPlaying = false;
+            StateHasChanged();
+        }
+    }
+
+    private void StopPlayback()
+    {
+        AudioPlayer.Stop();
+        isPlaying = false;
+    }
+
+    private void ResetState()
+    {
+        statusMessage = "";
+        isError = false;
+        hasAudioResponse = false;
+        responseAudioData = null;
+        responseContentType = null;
+        recordingTime = TimeSpan.Zero;
+    }
+
+    private void StartTimer()
+    {
+        timer = new System.Timers.Timer(1000);
+        timer.Elapsed += (s, e) =>
+        {
+            recordingTime = recordingTime.Add(TimeSpan.FromSeconds(1));
+            InvokeAsync(StateHasChanged);
+        };
+        timer.Start();
+    }
+
+    private void StopTimer()
+    {
+        timer?.Stop();
+        timer?.Dispose();
+        timer = null;
+    }
+
+    private string FormatFileSize(int bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        return $"{bytes / (1024.0 * 1024.0):F1} MB";
+    }
+
+    private int GetEstimatedDuration(int audioBytes)
+    {
+        return (audioBytes / 16000) * 1000 + 1000;
+    }
+
+    public void Dispose()
+    {
+        StopTimer();
+        AudioPlayer?.Stop();
+    }
+}
